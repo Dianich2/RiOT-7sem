@@ -1,0 +1,66 @@
+name: riot_lab8
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-riot_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5540:5432"
+    networks:
+      - riot_network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-riot_db}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  postgres_replica:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-riot_db}
+    volumes:
+      - pgdata_replica:/var/lib/postgresql/data
+    ports:
+      - "5541:5432"
+    networks:
+      - riot_network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-riot_db}" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ./src/Server
+      dockerfile: Dockerfile
+    image: riot-server:lab8
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__PrimaryConnection: "Host=postgres;Port=5432;Database=${DB_NAME:-riot_db};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+      ConnectionStrings__ReplicaConnection: "Host=postgres_replica;Port=5432;Database=${DB_NAME:-riot_db};Username=${DB_USER:-postgres};Password=${DB_PASSWORD:?Set DB_PASSWORD in .env}"
+    ports:
+      - "5000:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres_replica:
+        condition: service_healthy
+    networks:
+      - riot_network
+
+volumes:
+  pgdata:
+  pgdata_replica:
+
+networks:
+  riot_network:
+    driver: bridge

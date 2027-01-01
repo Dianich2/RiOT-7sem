@@ -1,0 +1,82 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: riot-server
+  namespace: riot-lab9
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: riot-server
+  template:
+    metadata:
+      labels:
+        app: riot-server
+    spec:
+      containers:
+        - name: server
+          image: riot-server:lab9-v3
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+
+          env:
+            - name: ASPNETCORE_URLS
+              value: "http://+:8080"
+
+            - name: APP_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: riot-server-config
+                  key: APP_MODE
+
+            - name: DB_HOST_RW
+              valueFrom:
+                configMapKeyRef:
+                  name: riot-server-config
+                  key: DB_HOST_RW
+
+            - name: DB_HOST_RO
+              valueFrom:
+                configMapKeyRef:
+                  name: riot-server-config
+                  key: DB_HOST_RO
+
+            - name: DB_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: riot-server-config
+                  key: DB_NAME
+
+            - name: DB_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: riot-server-config
+                  key: DB_USER
+
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: riot-db-app
+                  key: password
+
+            - name: ConnectionStrings__PrimaryConnection
+              value: "Host=$(DB_HOST_RW);Port=5432;Database=$(DB_NAME);Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require;Trust Server Certificate=true"
+
+            - name: ConnectionStrings__ReplicaConnection
+              value: "Host=$(DB_HOST_RO);Port=5432;Database=$(DB_NAME);Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require;Trust Server Certificate=true"
+
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
+
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10

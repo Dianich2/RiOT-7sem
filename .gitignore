@@ -1,0 +1,53 @@
+# ==================================================
+# RiOT — Laboratory works
+# ==================================================
+
+# .NET build outputs
+[Bb]in/
+[Oo]bj/
+
+# Visual Studio
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.rsuser
+
+# JetBrains Rider
+.idea/
+*.DotSettings.user
+
+# Testing
+TestResults/
+BenchmarkDotNet.Artifacts/
+*.trx
+*.coverage
+*.coveragexml
+
+# Environment
+.env
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+
+# Certificates and private keys
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Temporary files
+*.log
+*.tmp
+*.swp
+~$*
+
+# Windows
+*Zone.Identifier
+Thumbs.db
+desktop.ini
+
+# macOS
+.DS_Store

@@ -1,0 +1,220 @@
+1) создаем папочку PubSub и в ней создаем папочку Events
+2) в папочке Events мы создаем PubSubEvents.cs, где будет класс PubSubEvent(нельзя от него наследоваться)
+   а) Id - уникальный идентификатор самого сообщения; init означает, что свойство можно задать при создании объекта, но нельзя произвольно изменить позже.
+   б) EventType - тип события; в нашем случае например ParticipantRegistered
+   в) EntityId - идентификатор объекта, с которым связано событие(например, для ParticipantRegistered будем использовать Registration.Id)
+   г) Timestamp - время создания сообщения
+   д) ClientId - идентификатор клиента, инициировавшего операцию. Допускает у нас null
+   е) Data - дополнительные данные события.
+3) создаем папочку Subscribers и создаем там интерфейс IEventSubscriber
+   Интерфейс - это договор, определяющий, какие свойства и методы должен предоставить класс.
+   Мы договоримся, что каждый подписчик обязан иметь:
+   1. Название - Name.
+   2. Метод обработки события - HandleAsync().
+   Тогда Broker сможет работать с любым подписчиком через общий интерфейс IEventSubscriber, не зная его конкретного класса.
+
+   PubSubEvent eventMessage — сообщение, которое Broker передаёт подписчику.
+   Например, сообщение о регистрации участника.   
+   CancellationToken cancellationToken — позволяет сообщить асинхронной операции, что её нужно отменить.
+   = default — параметр необязательный. Если токен не передали, используется значение по умолчанию.
+   Task — метод представляет асинхронную операцию, но не возвращает отдельного значения.
+4) Создаем папочку Brokers и там интерфейс IEventBroker 
+   1. string Name { get; } - Название брокера.
+   2. void Subscribe(...) - Этот метод регистрирует подписку.
+      У него два параметра:
+      - eventType — тип события, например "ParticipantRegistered".
+      - subscriber — объект подписчика, который хочет получать такие события.
+   3. Task PublishAsync(...) - Этот метод принимает событие и запускает его доставку.
+      - eventMessage — опубликованное событие.
+      - cancellationToken — возможность отмены асинхронной операции.
+      - Task — выполнение может быть асинхронным.
+5) В папочке Brokers создаем класс PublicationResult
+   Каждое поле здесь имеет простое назначение:
+   - EventId — идентификатор опубликованного сообщения.
+   - BrokerName — какой брокер обработал публикацию.
+   - SubscriberCount — сколько подписчиков подходило под тип события.
+   - SuccessCount — сколько подписчиков успешно обработали сообщение.
+   - FailureCount — сколько подписчиков завершились ошибкой.
+   - public IReadOnlyList<SubscriberDeliveryResult> Deliveries { get; init; } - означает, что результат публикации будет содержать список результатов доставки.IReadOnlyList позволяет читать элементы списка, но не предоставляет методы его изменения вроде Add().
+6) В папочке Brokers создаем SubscriberDeliveryResult
+   Здесь:
+   - SubscriberName — какой подписчик получал сообщение.
+   - Success — успешно ли оно обработано.
+   - Attempts — сколько попыток потребовалось.
+   - Error — текст последней ошибки, если доставка не удалась.
+   - StartedAt, CompletedAt — время начала и окончания обработки.
+7) В папочке Brokers создаем класс InMemoryEventBroker
+   а) private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, IEventSubscriber>> _subscriptions = new(); - 
+      Это словарь, который хранит:
+      - Ключ внешнего словаря — тип события.
+      - Внутренний словарь — подписчики этого события, определяемые по имени.
+      ConcurrentDictionary выбран потому, что несколько запросов могут одновременно обращаться к Broker. Он обеспечивает потокобезопасность отдельных операций со словарём.
+   б) var subscribers = _subscriptions.GetOrAdd(eventType, _ => new ConcurrentDictionary<string, IEventSubscriber>());
+      а) GetOrAdd() получает уже существующий список подписчиков для типа события или создаёт новый.
+      б) subscribers.TryAdd(subscriber.Name, subscriber) - Добавляет подписчика, только если такого имени ещё нет среди подписчиков данного типа. Это защищает от случайной повторной регистрации одного имени.
+      в) if (!_subscriptions.TryGetValue(eventMessage.EventType, out var subscribers)) return CreateResult(eventMessage.Id, Array.Empty<SubscriberDeliveryResult>());
+          Если на событие никто не подписан, Broker возвращает результат с нулём доставок. Это не обязательно ошибка: публикация могла пройти корректно, просто получателей нет.
+      г) var deliveryTasks = subscribers.Values.Select(subscriber => DeliverAsync(subscriber, eventMessage, cancellationToken)).ToArray();
+         var deliveries = await Task.WhenAll(deliveryTasks);
+         Здесь создаётся асинхронная операция для каждого подписчика.
+         Task.WhenAll() ожидает завершения всех этих операций.
+         Важно: подписчики могут выполняться с перекрытием по времени, а не строго один за другим. Но сам вызов PublishAsync() завершится только после обработки всех доставок или отмены операции.
+      д) Повторные попытки - for (int attempt = 1; attempt <= MaxAttempts; attempt++)
+         Если подписчик завершился ошибкой, Broker пробует ещё раз.
+         Максимум — три попытки. Между ними задержка 500 мс.
+         Если все попытки закончились ошибкой, формируется:
+            Success = false,
+            Attempts = 3,
+            Error = ex.Message
+         Причём ошибка одного подписчика не прерывает остальные операции доставки.
+      е) Результат публикации
+         Метод CreateResult() собирает итоги:
+         - Сколько подписчиков получили задание.
+         - Сколько обработали событие успешно.
+         - Сколько завершились ошибкой.
+         - Подробности по каждому подписчику.
+         В будущем Publisher сможет получить этот объект и записать результат публикации в журнал.
+8) Создаем папочку Publishers и там интерфейс IEventPublisher
+   Task<PublicationResult> PublishAsync(
+        PubSubEvent eventMessage,
+        CancellationToken cancellationToken = default
+    );
+    Здесь мы определяем один метод — публикацию события с получением результата.
+9) В папочке Publishers создаем класс EventPublisher
+   а) Поле _broker - private readonly IEventBroker _broker;
+      Обратите внимание: здесь используется интерфейс IEventBroker, а не конкретный класс InMemoryEventBroker.
+      Это означает, что Publisher может работать с разными брокерами, если они реализуют один интерфейс.
+      Именно такое разделение нам понадобится в пятой части лабораторной, когда добавим второй Broker.
+   б) PublishAsync() - var result = await _broker.PublishAsync(eventMessage, cancellationToken);
+      Это главная строка.
+      Publisher передаёт сообщение брокеру и ожидает результат доставки.
+      Брокер сам определит, каким подписчикам нужно передать сообщение.
+   в) catch (Exception ex){ _logger.LogError(ex, ...); throw;}
+      Если Broker выбросит исключение, Publisher запишет ошибку и передаст её вызывающему компоненту.
+      Почему throw;, а не возврат результата?
+      Потому что мы различаем две ситуации:
+      - Broker принял событие, но один из подписчиков не справился — получаем PublicationResult с FailureCount > 0.
+      - Broker вообще не смог выполнить публикацию — возникает исключение, которое позже обработаем на уровне сервера.
+      Это позволяет не путать ошибку публикации с ошибкой отдельного подписчика.
+10) В папочке Subscribers создаем класс LoggerSubscriber
+    а) public sealed class LoggerSubscriber : IEventSubscriber
+       Создаём класс, реализующий наш интерфейс IEventSubscriber.
+       Это значит, что он обязан предоставить Name и HandleAsync().
+    б) ILogger<LoggerSubscriber>
+       Стандартный механизм логирования ASP.NET Core. Через него мы будем выводить информацию в консоль сервера.
+    в) public string Name => "LoggerSubscriber";
+       Возвращает имя подписчика. Broker использует его при регистрации подписок и записи результатов доставки.
+    г) HandleAsync(PubSubEvent eventMessage, ...)
+       Этот метод Broker вызывает при доставке события.
+       Внутри мы:
+       1. Проверяем, что сообщение не равно null.
+       2. Проверяем, не запрошена ли отмена обработки.
+       3. Записываем сведения о событии в журнал.
+       4. Возвращаем Task.CompletedTask.
+11) Подключаем Pub/Sub в Program.cs
+    там из основного мы добавляем регистрацию главного брокера, паблишера и также нашего подписчика-логгера
+       а) AddSingleton<IEventBroker>(...) — говорит ASP.NET Core: когда кто-то запрашивает IEventBroker, предоставь экземпляр InMemoryEventBroker. Имя брокера задаём "MainBroker".
+       б) serviceProvider.GetRequiredService<ILogger<InMemoryEventBroker>>() — получает логгер из DI-контейнера.
+       в) AddSingleton<IEventPublisher, EventPublisher>() — связывает интерфейс Publisher с его реализацией.
+       г) AddSingleton<LoggerSubscriber>() — регистрирует нашего первого подписчика.
+       Обратите внимание: Logger можно зарегистрировать как конкретный класс, поскольку нам нужно будет получить его при настройке подписок. При этом сам Broker всё равно хранит его через интерфейс IEventSubscriber.
+    Теперь регистрируем подписку после создания приложения
+       var broker = app.Services.GetRequiredService<IEventBroker>();
+       var loggerSubscriber = app.Services.GetRequiredService<LoggerSubscriber>();
+       broker.Subscribe("ParticipantRegistered", loggerSubscriber);
+12) В папочке Controllers создаем новый контроллер PubSubController
+13) В папочке Events создаем класс EventTypes
+14) В папочке Subscribers создаем класс RegistrationSubscriber
+    а) private int _processedCount; - Хранит количество успешно обработанных событий. Начальное значение int автоматически равно нулю.
+    б) Volatile.Read(ref _processedCount) - Позволяет безопасно прочитать актуальное значение счётчика при одновременной работе нескольких потоков.
+    в) await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken) - Искусственная задержка на три секунды.
+       Она нужна для третьей части лабораторной: мы сможем показать, что несколько подписчиков обрабатывают одно событие независимо и с разной продолжительностью.
+    г) Interlocked.Increment(ref _processedCount) - Атомарно увеличивает счётчик на единицу.
+       Потому что несколько событий могут обрабатываться одновременно. Обычный ++ состоит из нескольких действий, поэтому при конкуренции часть увеличений может потеряться.
+    д) Interlocked.Increment() защищает от такой ситуации.
+       ILogger записывает результат обработки в журнал.
+       Важное ограничение
+       Счётчик хранится в оперативной памяти. После перезапуска приложения он обнулится.
+       Кроме того, при повторной доставке одного и того же события счётчик увеличится повторно. Пока мы считаем успешные обработки, а не уникальные регистрации. Для учебной демонстрации это допустимо, но при добавлении очереди и повторных доставок будем учитывать это различие.
+15) В папочке Subscribers создаем класс NotificationSubscriber
+    а) await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken); - Имитирует обработку уведомления, занимающую две секунды. В отличие от Thread.Sleep(), Task.Delay() не блокирует поток на всё время ожидания.Поэтому Broker может одновременно обрабатывать сообщение другими подписчиками.
+16) Регистрируем в Program.cs наших двух новых подписчиков и создаем экземпляры(у нас логер подписан на все три события, регистрейшион только на регистрацию, нотификатион тоже на все три)
+17) Для демонстрации недоступности подписчика мы в класс RegistrationSubscriber добавим 
+    private int _isAvailable = 1;
+    public bool IsAvailable => Volatile.Read(ref _isAvailable) == 1;
+    Почему int, а не bool?
+    Потому что мы будем менять значение атомарно через Interlocked.Exchange(). Значение 1 означает доступность, 0 — недоступность.
+18) также туда же добавим метод для управлением доступности
+19) В контроллер PubSubController добавляем в DI registrationSubscriber
+    Теперь контроллер получает через DI тот же экземпляр RegistrationSubscriber, который зарегистрирован в Broker.
+    Это важно, поскольку у нас Singleton. Если мы отключим его через контроллер, Broker действительно будет обращаться к недоступному подписчику.
+20) также сюда же добавляем 2 метода
+    а) Первый метод позволяет посмотреть состояние подписчика.
+    б) Второй — изменить его.
+21) Создаем четвертого подписчика AnalyticsSubscriber, который у нас будет собирать статистику по событиям заодно
+22) Подсключаем его в Program.cs
+23) подписываем его на все три события
+24) в контроллере прокидываем его через DI
+25) в контроллере добавляем поинт для просмотра статистики
+26) создаем класс имен брокеров
+27) регистрируем второго брокера в Program.cs
+28) подписываем у второго брокера логгера на все три события и еще аналитика на все три события
+29) добавляем второго паблишера
+30) в контроллере прокидываем его через DI
+31) добавляем метод для публикации для второго паблишера
+32) В папочке Brokers создаем модель задания на повторную доставку PendingDelivery
+    EventMessage	  Исходное сообщение с тем же EventId
+    Subscriber	      Конкретный получатель, которому доставка не удалась
+    QueuedAt	      Время помещения задания в очередь
+    PreviousAttempts  Сколько попыток уже было сделано
+33) в InMemoryEventBroker добавляем нашу очередь(у каждого брокера она своя)
+34) в методе доставки если произошли все три попытки неудачно, то добавляем как раз задание в очередь
+35) добавляем семафор
+36) в метод доставки добавляем 4 параметр
+    При обычной публикации, если все попытки неудачны, задание нужно добавить в очередь.
+    Но при повторной обработке уже существующего задания нам не нужно создавать его дубликат. Мы самостоятельно вернём исходное задание в очередь, если доставка опять не получится.
+37) добавляем метод для повторной отправки
+38) добавляем в интерфейс IEventBroker два новых
+    PendingDeliveryCount — позволяет узнать, сколько заданий ожидают повторной доставки.
+    RetryPendingAsync() — запускает один проход по очереди и возвращает количество успешно восстановленных доставок.
+39) в PubSubController добавляем непосредственно самих брокеров для возможности просмотра их очередей
+40) прокидываем их через DI
+41) добавляем метод для возможности получения состояния очередей
+42) добавляем метод для ручной повторной обработки
+43) добавляем тесты
+44) в RegistrationController добавляем паблишера, прокидываем его через DI
+45) добавляем паблишера в TicketsController, прокидываем через DI
+46) в обоих контроллерах докручиваем логику публикации после успешных соответствующих событий
+
+
+============================ ТЕСТИКИ =========================================
+1) BASE_URL="http://localhost:5000"
+2) curl -i -X GET "$BASE_URL/api/pubsub/subscribers/registration/status"
+3) curl -i -X GET "$BASE_URL/api/pubsub/brokers/queues"
+4) curl -i -X GET "$BASE_URL/api/pubsub/analytics"
+5) curl -i -X POST "$BASE_URL/api/pubsub/publish" -H "Content-Type: application/json" -d '{    "eventType": "ParticipantRegistered", "entityId": 101, "clientId": "DemoClient1", "data": { "EventId": "35", "ParticipantId": "4" }}'
+6) curl -i -X POST "$BASE_URL/api/pubsub/publish" -H "Content-Type: application/json" -d '{"eventType": "TicketIssued", "entityId": 202, "clientId": "DemoClient2", "data": {    "RegistrationId": "101","TicketNumber": "TEST-202"}}'
+7) curl -i -X POST "$BASE_URL/api/pubsub/publish" -H "Content-Type: application/json" -d '{  "eventType": "RegistrationCancelled", "entityId": 101, "clientId": "DemoClient3", "data": {      "EventId": "35", "ParticipantId": "4" }}'
+8) curl -i -X POST "$BASE_URL/api/pubsub/publish" -H "Content-Type: application/json" -d '{    "eventType": "UnknownEvent", "entityId": 999, "clientId": "DemoClient4" }'
+9) curl -i -X POST "$BASE_URL/api/pubsub/publish/secondary" -H "Content-Type: application/json" -d '{"eventType": "ParticipantRegistered", "entityId": 303, "clientId": "SecondaryClient", "data": { "EventId": "35", "ParticipantId": "5"}}'
+10) curl -i -X POST "$BASE_URL/api/pubsub/subscribers/registration/availability?available=false"
+11) curl -i "$BASE_URL/api/pubsub/subscribers/registration/status"
+12) curl -i -X GET "$BASE_URL/api/pubsub/brokers/queues"
+13) curl -i -X POST "$BASE_URL/api/pubsub/brokers/main/retry"
+14) curl -i -X POST "$BASE_URL/api/pubsub/subscribers/registration/availability?available=true"
+15) curl -i -X GET "$BASE_URL/api/pubsub/subscribers/registration/status"
+16) curl -i -X POST "$BASE_URL/api/pubsub/brokers/main/retry"
+17) curl -i "$BASE_URL/api/pubsub/subscribers/registration/status"
+18) curl -i -X POST "$BASE_URL/api/pubsub/brokers/secondary/retry"
+
+теперь настоящие операции(тут покажем что у нас при реальных событиях тоже происходит уведомление подписчиков, а не только на тестиках наших специальных поинтов для демонстрации механизма работы паб/саб)
+
+1) curl -i -X POST "$BASE_URL/api/registrations" -H "Content-Type: application/json" -H "X-Client-Name: Test" -d '{"eventId": 35, "participantId": 4}'
+2) curl -i "$BASE_URL/api/registrations/43"
+3) curl -i -X POST "$BASE_URL/api/tickets" -H "Content-Type: application/json" -H "X-Client-Name: Test" -d "{\"registrationId\": 43}"
+4) curl -i -X POST "$BASE_URL/api/tickets" -H "Content-Type: application/json" -H "X-Client-Name: Test" -d "{\"registrationId\": 43}"
+5) curl -i -X DELETE "$BASE_URL/api/registrations/43"
+6) curl -i "$BASE_URL/api/registrations/43"
+7) curl -i "$BASE_URL/api/tickets/10"
+8) curl -i -X DELETE "$BASE_URL/api/registrations/43"
+

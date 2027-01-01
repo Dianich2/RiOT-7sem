@@ -1,0 +1,263 @@
+namespace Server.Controllers;
+
+using Server.Data;
+using Server.Models;
+using Server.Contracts;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+[ApiController]
+[Route("api/[controller]")]
+public class RegistrationsController : ControllerBase
+{
+    private readonly AppDbContext _context;
+    private readonly ILogger<RegistrationsController> _logger;
+    private readonly int _raceConditionDelayMS;
+
+    private static readonly object _syncObj = new();
+    public RegistrationsController(
+        AppDbContext context,
+        ILogger<RegistrationsController> logger,
+        IConfiguration configuration
+    )
+    {
+        _context = context;
+        _logger = logger;
+        _raceConditionDelayMS =
+            configuration.GetValue<int>(
+                "Lab3:RaceConditionDelayMs"
+            );
+        if (_raceConditionDelayMS == 0)
+        {
+            _raceConditionDelayMS = 5000;
+        }
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<RegistrationResponse>> RegisterParticipant(RegisterParticipantRequest request)
+    {
+        var clientName = HttpContext.Request.Headers["X-Client-Name"].ToString();
+        if (string.IsNullOrWhiteSpace(clientName))
+        {
+            clientName = "UnknownClient";
+        }
+
+        var startThreadId = Environment.CurrentManagedThreadId;
+        var startTime = DateTime.UtcNow;
+
+        _logger.LogInformation(
+            "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | START | Thread: {ThreadId}",
+            startTime,
+            clientName,
+            startThreadId
+        );
+
+        try
+        {
+            var existsParticipant = await _context.Participants.FindAsync(request.ParticipantId);
+            if (existsParticipant == null)
+            {
+                return NotFound(
+                    $"Participant with ID {request.ParticipantId} not found."
+                );
+            }
+
+            lock (_syncObj)
+            {
+                _logger.LogInformation(
+                    "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | LOCK",
+                    DateTime.UtcNow,
+                    clientName
+                );
+
+                try
+                {
+                    var isRegistrationExists = _context.Registrations.Any(r =>
+                    r.EventId == request.EventId
+                        && r.ParticipantId == request.ParticipantId
+                );
+
+                    if (isRegistrationExists)
+                    {
+                        return Conflict(
+                            $"Participant with ID {request.ParticipantId} is already registered for Event with ID {request.EventId}."
+                        );
+                    }
+
+                    var existsEvent = _context.Events.Find(request.EventId);
+                    if (existsEvent == null)
+                    {
+                        return NotFound(
+                            $"Event with ID {request.EventId} not found."
+                        );
+                    }
+
+                    _logger.LogInformation(
+                        "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | CHECK | RegistrationCount: {RegistrationCount} | ParticipantCount: {ParticipantCount}",
+                        DateTime.UtcNow,
+                        clientName,
+                        existsEvent.RegistrationCount,
+                        existsEvent.ParticipantCount
+                    );
+
+                    if (existsEvent.RegistrationCount + 1 > existsEvent.ParticipantCount)
+                    {
+                        _logger.LogInformation(
+                            "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | FAIL | Reason: No seats available",
+                            DateTime.UtcNow,
+                            clientName
+                        );
+
+                        return Conflict(
+                            $"No seats available"
+                        );
+                    }
+
+                    Thread.Sleep(
+                        _raceConditionDelayMS
+                    );
+
+                    existsEvent.RegistrationCount++;
+
+                    _logger.LogInformation(
+                       "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | UPDATE_COUNT | RegistrationCount: {RegistrationCount} | ParticipantCount: {ParticipantCount}",
+                       DateTime.UtcNow,
+                       clientName,
+                       existsEvent.RegistrationCount,
+                       existsEvent.ParticipantCount
+                   );
+
+                    var newRegistration = new Registration
+                    {
+                        EventId = request.EventId,
+                        ParticipantId = request.ParticipantId
+                    };
+
+                    _context.Registrations.Add(newRegistration);
+                    _context.SaveChanges();
+
+                    _logger.LogInformation(
+                        "ParticipantRegistered for participant {ParticipantId} for Event {EventId} at {Time}.",
+                        newRegistration.ParticipantId,
+                        newRegistration.EventId,
+                        DateTime.UtcNow
+                    );
+
+                    _logger.LogInformation(
+                        "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | SUCCESS",
+                        DateTime.UtcNow,
+                        clientName
+                    );
+
+                    return CreatedAtAction(
+                        nameof(GetRegistrationById),
+                        new { id = newRegistration.Id },
+                        new RegistrationResponse
+                        {
+                            Id = newRegistration.Id,
+                            EventId = newRegistration.EventId,
+                            ParticipantId = newRegistration.ParticipantId,
+                            RegisteredAt = newRegistration.RegisteredAt
+                        }
+                    );
+                }
+                finally
+                {
+                    _logger.LogInformation(
+                        "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | UNLOCK",
+                        DateTime.UtcNow,
+                        clientName
+                    );
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            var curThreadId = Environment.CurrentManagedThreadId;
+            _logger.LogInformation(
+               "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | CANCELLED | Thread: {ThreadId}",
+               DateTime.UtcNow,
+               clientName,
+               curThreadId
+           );
+
+            return new EmptyResult();
+        }
+        finally
+        {
+            var endThreadId = Environment.CurrentManagedThreadId;
+            var endTime = DateTime.UtcNow;
+
+            _logger.LogInformation(
+                "[{Time}] Client: {ClientName} | Operation: RegisterParticipant | END | Thread: {ThreadId} | Duration: {Duration}",
+                endTime,
+                clientName,
+                endThreadId,
+                endTime - startTime
+            );
+        }
+    }
+
+    [HttpGet("{id}")]
+    public async Task<ActionResult<RegistrationResponse>> GetRegistrationById(int id)
+    {
+        var registrationEntity = await _context.Registrations.FindAsync(id);
+        if (registrationEntity == null)
+        {
+            return NotFound(
+                new
+                {
+                    message = "Registration not found"
+                }
+            );
+        }
+
+        return Ok(
+            new RegistrationResponse
+            {
+                Id = registrationEntity.Id,
+                EventId = registrationEntity.EventId,
+                ParticipantId = registrationEntity.ParticipantId,
+                RegisteredAt = registrationEntity.RegisteredAt
+            }
+        );
+    }
+
+    [HttpDelete("{id}")]
+    public async Task<ActionResult> CancelRegistration(int id)
+    {
+        var registrationEntity = await _context.Registrations.FindAsync(id);
+        if (registrationEntity == null)
+        {
+            return NotFound(
+                new
+                {
+                    message = "Registration not found"
+                }
+            );
+        }
+
+        var ticketEntity = await _context.Tickets.FindAsync(id);
+        if (ticketEntity != null)
+        {
+            _context.Tickets.Remove(ticketEntity);
+        }
+
+        var eventEntity = await _context.Events.FindAsync(registrationEntity.EventId);
+        if (eventEntity != null)
+        {
+            eventEntity.RegistrationCount--;
+        }
+
+        _context.Registrations.Remove(registrationEntity);
+        await _context.SaveChangesAsync();
+
+        _logger.LogInformation(
+            "RegistrationCancelled with ID {Id} at {Time}.",
+            registrationEntity.Id,
+            DateTime.UtcNow
+        );
+
+        return NoContent();
+    }
+}

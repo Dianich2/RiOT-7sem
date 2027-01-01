@@ -1,0 +1,8 @@
+namespace Server.Contracts;
+
+public class VenueResponse{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Address {get; set;} = string.Empty;
+}
+

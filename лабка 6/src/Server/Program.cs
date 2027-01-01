@@ -1,0 +1,109 @@
+﻿using Microsoft.EntityFrameworkCore;
+using Server.Data;
+using Server.Services;
+using Server.PubSub.Brokers;
+using Server.PubSub.Publishers;
+using Server.PubSub.Subscribers;
+using Server.PubSub.Events;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddSingleton<DatabaseManager>();
+builder.Services.AddSingleton<ReplicationService>();
+
+builder.Services.AddDbContext<AppDbContext>(options =>
+{
+    options.UseNpgsql(
+        builder.Configuration.GetConnectionString("PrimaryConnection")
+    );
+});
+
+
+builder.Services.AddSingleton<IEventBroker>(serviceProvider =>
+    new InMemoryEventBroker(
+        BrokerNames.Main,
+        serviceProvider.GetRequiredService<ILogger<InMemoryEventBroker>>()
+    )
+);
+
+builder.Services.AddKeyedSingleton<IEventBroker>(
+    BrokerNames.Secondary,
+    (serviceProvider, _) =>
+        new InMemoryEventBroker(
+            BrokerNames.Secondary,
+            serviceProvider.GetRequiredService<ILogger<InMemoryEventBroker>>()
+        )
+);
+
+
+builder.Services.AddSingleton<IEventPublisher, EventPublisher>();
+
+builder.Services.AddKeyedSingleton<IEventPublisher>(
+    BrokerNames.Secondary,
+    (serviceProvider, _) =>
+        new EventPublisher(
+            serviceProvider.GetRequiredKeyedService<IEventBroker>(
+                BrokerNames.Secondary
+            ),
+            serviceProvider.GetRequiredService<ILogger<EventPublisher>>()
+        )
+);
+
+
+builder.Services.AddSingleton<LoggerSubscriber>();
+builder.Services.AddSingleton<RegistrationSubscriber>();
+builder.Services.AddSingleton<NotificationSubscriber>();
+builder.Services.AddSingleton<AnalyticsSubscriber>();
+
+builder.Services.AddControllers();
+
+var app = builder.Build();
+
+
+var broker = app.Services.GetRequiredService<IEventBroker>();
+var secondaryBroker =
+    app.Services.GetRequiredKeyedService<IEventBroker>(
+        BrokerNames.Secondary
+    );
+
+var loggerSubscriber =
+    app.Services.GetRequiredService<LoggerSubscriber>();
+
+var registrationSubscriber =
+    app.Services.GetRequiredService<RegistrationSubscriber>();
+
+var notificationSubscriber =
+    app.Services.GetRequiredService<NotificationSubscriber>();
+
+var analyticsSubscriber =
+    app.Services.GetRequiredService<AnalyticsSubscriber>();
+
+broker.Subscribe(EventTypes.ParticipantRegistered, loggerSubscriber);
+broker.Subscribe(EventTypes.RegistrationCancelled, loggerSubscriber);
+broker.Subscribe(EventTypes.TicketIssued, loggerSubscriber);
+
+broker.Subscribe(EventTypes.ParticipantRegistered, registrationSubscriber);
+
+broker.Subscribe(EventTypes.ParticipantRegistered, notificationSubscriber);
+broker.Subscribe(EventTypes.RegistrationCancelled, notificationSubscriber);
+broker.Subscribe(EventTypes.TicketIssued, notificationSubscriber);
+
+broker.Subscribe(EventTypes.ParticipantRegistered, analyticsSubscriber);
+broker.Subscribe(EventTypes.RegistrationCancelled, analyticsSubscriber);
+broker.Subscribe(EventTypes.TicketIssued, analyticsSubscriber);
+
+
+secondaryBroker.Subscribe(EventTypes.ParticipantRegistered, loggerSubscriber);
+secondaryBroker.Subscribe(EventTypes.RegistrationCancelled, loggerSubscriber);
+secondaryBroker.Subscribe(EventTypes.TicketIssued, loggerSubscriber);
+
+secondaryBroker.Subscribe(EventTypes.ParticipantRegistered, analyticsSubscriber);
+secondaryBroker.Subscribe(EventTypes.RegistrationCancelled, analyticsSubscriber);
+secondaryBroker.Subscribe(EventTypes.TicketIssued, analyticsSubscriber);
+
+app.MapGet("/", () => "Server is running");
+app.MapControllers();
+
+app.Run();
+
+public partial class Program { }

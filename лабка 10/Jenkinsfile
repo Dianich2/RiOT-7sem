@@ -1,0 +1,59 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout(true)
+        timestamps()
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Restore') {
+            steps {
+                sh 'dotnet restore labka1.sln'
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh 'dotnet build labka1.sln --configuration Release --no-restore'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh 'dotnet test labka1.sln --configuration Release --no-build --logger "console;verbosity=normal"'
+            }
+        }
+
+        stage('Package') {
+            steps {
+                sh '''
+                    docker build \
+                        -f src/Server/Dockerfile \
+                        -t riot-server:jenkins-${BUILD_NUMBER} \
+                        src/Server
+                '''
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                sh '''
+                    kubectl set image deployment/riot-server \
+                        server=riot-server:jenkins-${BUILD_NUMBER} \
+                        -n riot-lab9
+
+                    kubectl rollout status deployment/riot-server \
+                        -n riot-lab9 \
+                        --timeout=180s
+                '''
+            }
+        }
+    }
+}

@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+
+metadata:
+  name: riot-server-external
+  namespace: riot-lab9
+
+spec:
+  type: LoadBalancer
+
+  selector:
+    app: riot-server
+
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: 8080

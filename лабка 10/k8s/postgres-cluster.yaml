@@ -1,0 +1,20 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: riot-db
+  namespace: riot-lab9
+spec:
+  instances: 2
+
+  imageName: ghcr.io/cloudnative-pg/postgresql:16-minimal-trixie
+
+  bootstrap:
+    initdb:
+      database: "riot_db"
+      owner: riot_app
+      secret:
+        name: riot-db-app
+
+  storage:
+    storageClass: hostpath
+    size: 1Gi

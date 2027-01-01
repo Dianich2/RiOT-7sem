@@ -1,0 +1,320 @@
+namespace Server.Tests;
+using Microsoft.AspNetCore.Mvc.Testing;
+using System.Net;
+using System.Net.Http.Json;
+using Server.Data;
+using Microsoft.Extensions.DependencyInjection;
+using Server.Models;
+using Microsoft.EntityFrameworkCore;
+
+public class ServerApiTests
+{
+    [Fact]
+    public async Task OneClientReturns201()
+    {
+        // arrange
+        using var factory = new CustomWebApplicationFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureDeletedAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var newVenue = new Venue
+        {
+            Name = "Test Venue",
+            Address = "Test address Venue"
+        };
+        db.Venues.Add(newVenue);
+
+        var newEvent = new Event
+        {
+            Name = "Test Event",
+            Description = "Event for tests",
+            Date = new DateTime(2026, 9, 20),
+            ParticipantCount = 2,
+            RegistrationCount = 0,
+            Venue = newVenue
+        };
+        db.Events.Add(newEvent);
+
+        var newParticipant = new Participant
+        {
+            Name = "Test participant",
+            Email = "testParticipant@gmail.com"
+        };
+        db.Participants.Add(newParticipant);
+
+        await db.SaveChangesAsync();
+
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Client-Name", "TestClient");
+
+        var req = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant.Id  
+        };
+
+        // act
+        var response = await client.PostAsJsonAsync(
+            "/api/registrations", 
+            req
+        );
+
+        // assert
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode); 
+    }
+
+    [Fact]
+    public async Task TwoClientsAreHandled()
+    {
+        // arrange
+        using var factory = new CustomWebApplicationFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureDeletedAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var newVenue = new Venue
+        {
+            Name = "Test Venue",
+            Address = "Test address Venue"
+        };
+        db.Venues.Add(newVenue);
+
+        var newEvent = new Event
+        {
+            Name = "Test Event",
+            Description = "Event for tests",
+            Date = new DateTime(2026, 9, 20),
+            ParticipantCount = 2,
+            RegistrationCount = 0,
+            Venue = newVenue
+        };
+        db.Events.Add(newEvent);
+
+        var newParticipant1 = new Participant
+        {
+            Name = "Test participant1",
+            Email = "testParticipant1@gmail.com"
+        };
+        db.Participants.Add(newParticipant1);
+
+        var newParticipant2 = new Participant
+        {
+            Name = "Test participant2",
+            Email = "testParticipant2@gmail.com"
+        };
+        db.Participants.Add(newParticipant2);
+
+        await db.SaveChangesAsync();
+
+        var client1 = factory.CreateClient();
+        client1.DefaultRequestHeaders.Add("X-Client-Name", "TestClient1");
+
+        var client2 = factory.CreateClient();
+        client2.DefaultRequestHeaders.Add("X-Client-Name", "TestClient2");
+
+        var req1 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant1.Id  
+        };
+
+        var req2 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant2.Id  
+        };
+
+        var task1 = client1.PostAsJsonAsync(
+            "/api/registrations", 
+            req1
+        );
+
+        var task2 = client2.PostAsJsonAsync(
+            "/api/registrations", 
+            req2
+        );
+
+        // act
+        var responses = await Task.WhenAll(task1, task2);
+
+        // assert
+        Assert.Equal(HttpStatusCode.Created, responses[0].StatusCode); 
+        Assert.Equal(HttpStatusCode.Created, responses[1].StatusCode); 
+    }
+
+    [Fact]
+    public async Task TwoClientsAreHandledInParallel()
+    {
+        // arrange
+        using var factory = new CustomWebApplicationFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureDeletedAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var newVenue = new Venue
+        {
+            Name = "Test Venue",
+            Address = "Test address Venue"
+        };
+        db.Venues.Add(newVenue);
+
+        var newEvent = new Event
+        {
+            Name = "Test Event",
+            Description = "Event for tests",
+            Date = new DateTime(2026, 9, 20),
+            ParticipantCount = 2,
+            RegistrationCount = 0,
+            Venue = newVenue
+        };
+        db.Events.Add(newEvent);
+
+        var newParticipant1 = new Participant
+        {
+            Name = "Test participant1",
+            Email = "testParticipant1@gmail.com"
+        };
+        db.Participants.Add(newParticipant1);
+
+        var newParticipant2 = new Participant
+        {
+            Name = "Test participant2",
+            Email = "testParticipant2@gmail.com"
+        };
+        db.Participants.Add(newParticipant2);
+
+        await db.SaveChangesAsync();
+
+        var client1 = factory.CreateClient();
+        client1.DefaultRequestHeaders.Add("X-Client-Name", "TestClient1");
+
+        var client2 = factory.CreateClient();
+        client2.DefaultRequestHeaders.Add("X-Client-Name", "TestClient2");
+        
+        var req1 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant1.Id  
+        };
+
+        var req2 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant2.Id  
+        };
+
+        // act
+        var task1 = client1.PostAsJsonAsync(
+            "/api/registrations", 
+            req1
+        );
+
+        await Task.Delay(20);
+        Assert.False(task1.IsCompleted);
+
+        var task2 = client2.PostAsJsonAsync(
+            "/api/registrations", 
+            req2
+        );
+
+        var responses = await Task.WhenAll(task1, task2);
+
+        // assert
+        Assert.Equal(HttpStatusCode.Created, responses[0].StatusCode); 
+        Assert.Equal(HttpStatusCode.Created, responses[1].StatusCode); 
+    }
+
+    [Fact]
+    public async Task RaceConditionAllowsTwoRegistrationsForOneSeat()
+    {
+        // arrange
+        using var factory = new CustomWebApplicationFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureDeletedAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var newVenue = new Venue
+        {
+            Name = "Test Venue",
+            Address = "Test address Venue"
+        };
+        db.Venues.Add(newVenue);
+
+        var newEvent = new Event
+        {
+            Name = "Test Event",
+            Description = "Event for tests",
+            Date = new DateTime(2026, 9, 20),
+            ParticipantCount = 1,
+            RegistrationCount = 0,
+            Venue = newVenue
+        };
+        db.Events.Add(newEvent);
+
+        var newParticipant1 = new Participant
+        {
+            Name = "Test participant1",
+            Email = "testParticipant1@gmail.com"
+        };
+        db.Participants.Add(newParticipant1);
+
+        var newParticipant2 = new Participant
+        {
+            Name = "Test participant2",
+            Email = "testParticipant2@gmail.com"
+        };
+        db.Participants.Add(newParticipant2);
+
+        await db.SaveChangesAsync();
+
+        var client1 = factory.CreateClient();
+        client1.DefaultRequestHeaders.Add("X-Client-Name", "TestClient1");
+
+        var client2 = factory.CreateClient();
+        client2.DefaultRequestHeaders.Add("X-Client-Name", "TestClient2");
+        
+        var req1 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant1.Id  
+        };
+
+        var req2 = new
+        {
+          EventId = newEvent.Id,
+          ParticipantId = newParticipant2.Id  
+        };
+
+        // act
+        var task1 = client1.PostAsJsonAsync(
+            "/api/registrations", 
+            req1
+        );
+
+        var task2 = client2.PostAsJsonAsync(
+            "/api/registrations", 
+            req2
+        );
+
+        var responses = await Task.WhenAll(task1, task2);
+
+        // assert
+        Assert.Equal(HttpStatusCode.Created, responses[0].StatusCode); 
+        Assert.Equal(HttpStatusCode.Created, responses[1].StatusCode); 
+
+        using var assertScope = factory.Services.CreateScope();
+        var assertDb = assertScope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var registrationCount = await assertDb.Registrations.CountAsync(r => r.EventId == newEvent.Id);
+
+        var eventFromDB = await assertDb.Events.FirstAsync(e => e.Id == newEvent.Id);
+        
+        Assert.Equal(1, eventFromDB.ParticipantCount);
+        Assert.Equal(2, registrationCount);
+    }
+}
